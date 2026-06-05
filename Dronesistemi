@@ -1,0 +1,1261 @@
+/*
+@startuml
+title Drone Fleet Management System - UML Sınıf Diyagramı
+
+interface TaskExecutor {
+    + {abstract} executeTask(taskName: string) : void
+}
+
+enum DroneStatus {
+    Idle (Boşta)
+    OnMission (Görevde)
+    LowBattery (Yetersiz Batarya)
+}
+
+abstract class Drone {
+    # id : int
+    # model : string
+    # speed : double
+    # altitude : double
+    # x : double
+    # y : double
+    # battery : double
+    # status : DroneStatus
+    # currentTask : string
+    # targetX : double
+    # targetY : double
+    # targetSpeed : double
+    # targetAltitude : double
+
+    + Drone(id: int, model: string)
+    + {abstract} ~Drone()
+    + {abstract} uCusYap(tx: double, ty: double, speed: double, alt: double) :
+void
+    + {abstract} telemetriRaporla() : void
+    + {abstract} getDroneType() : string
+    + executeTask(taskName: string) : void
+    + charge() : void
+    + updateBattery(drain: double) : void
+
+    .. Getters & Setters ..
+    + getId() : int
+    + getModel() : string
+    + getSpeed() : double
+    + getAltitude() : double
+    + getX() : double
+    + getY() : double
+    + getBattery() : double
+    + getStatus() : DroneStatus
+    + getStatusString() : string
+    + getCurrentTask() : string
+    + getTargetX() : double
+    + getTargetY() : double
+    + getTargetSpeed() : double
+    + getTargetAltitude() : double
+
+    + setSpeed(s: double) : void
+    + setAltitude(a: double) : void
+    + setCoordinates(x: double, y: double) : void
+    + setStatus(s: DroneStatus) : void
+    + setCurrentTask(task: string) : void
+    + setTargets(tx: double, ty: double, ts: double, ta: double) : void
+}
+
+class ReconnaissanceDrone {
+    - cameraResolution : string
+    - hasNightVision : bool
+
+    + ReconnaissanceDrone(id: int, model: string, resolution: string,
+nightVision: bool)
+    + uCusYap(tx: double, ty: double, speed: double, alt: double) : void
+    + telemetriRaporla() : void
+    + executeTask(taskName: string) : void
+    + getDroneType() : string
+    + getCameraResolution() : string
+    + getHasNightVision() : bool
+}
+
+class CargoDrone {
+    - cargoCapacity : double
+    - currentCargoWeight : double
+
+    + CargoDrone(id: int, model: string, capacity: double, weight: double)
+    + uCusYap(tx: double, ty: double, speed: double, alt: double) : void
+    + telemetriRaporla() : void
+    + executeTask(taskName: string) : void
+    + getDroneType() : string
+    + getCargoCapacity() : double
+    + getCurrentCargoWeight() : double
+    + loadCargo(weight: double) : void
+    + unloadCargo() : void
+}
+
+class Logger {
+    - {static} instance : Logger*
+    - logFile : ofstream
+    - Logger()
+    + {static} getInstance() : Logger&
+    + log(level: string, message: string) : void
+    + info(message: string) : void
+    + warn(message: string) : void
+    + error(message: string) : void
+    - getTimestamp() : string
+}
+
+class FleetManager {
+    - drones : vector<Drone*>
+
+    + ~FleetManager()
+    + addDrone(drone: Drone*) : void
+    + findDrone(id: int) : Drone*
+    + listFleet() : void
+    + assignTask(id: int, taskName: string, tx: double, ty: double, ts: double,
+ta: double) : void
+    + simulateStep() : void
+    + chargeAll() : void
+    + saveReport(filename: string) : void
+    + saveFleetState(filename: string) : void
+    + loadFleetState(filename: string) : void
+    + getDrones() : vector<Drone*>
+}
+
+class DroneException {
+    # message : string
+    + DroneException(msg: string)
+    + what() : const char*
+}
+
+class BatteryLowException {
+    + BatteryLowException(msg: string)
+}
+
+class InvalidDroneIdException {
+    + InvalidDroneIdException(msg: string)
+}
+
+class FileException {
+    + FileException(msg: string)
+}
+
+class InvalidInputException {
+    + InvalidInputException(msg: string)
+}
+
+TaskExecutor <|.. Drone
+Drone <|-- ReconnaissanceDrone
+Drone <|-- CargoDrone
+FleetManager o-- Drone
+Logger <-- FleetManager
+Logger <-- Drone
+DroneException <|-- BatteryLowException
+DroneException <|-- InvalidDroneIdException
+DroneException <|-- FileException
+DroneException <|-- InvalidInputException
+
+@endum*/
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <ctime>
+#include <exception>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+// ==========================================
+// KONSOL RENK KODLARI (ANSI)
+// ==========================================
+#define RESET "\033[0m"
+#define RED "\033[31m"
+#define GREEN "\033[32m"
+#define YELLOW "\033[33m"
+#define BLUE "\033[34m"
+#define MAGENTA "\033[35m"
+#define CYAN "\033[36m"
+#define WHITE "\033[37m"
+#define BOLD "\033[1m"
+
+// ==========================================
+// DRONE DURUM ENUM
+// ==========================================
+enum class DroneStatus {
+  Idle,      // Boşta
+  OnMission, // Görevde
+  LowBattery // Yetersiz Batarya
+};
+
+std::string statusToString(DroneStatus status) {
+  switch (status) {
+  case DroneStatus::Idle:
+    return "Bosta";
+  case DroneStatus::OnMission:
+    return "Gorevde";
+  case DroneStatus::LowBattery:
+    return "Yetersiz Batarya";
+  default:
+    return "Bilinmiyor";
+  }
+}
+
+// ==========================================
+// SİSTEM LOGLAMA YAPISI (LOGGER SINGLETON)
+// ==========================================
+class Logger {
+private:
+  std::ofstream logFile;
+
+  // Singleton için private constructor
+  Logger() {
+    // system.log dosyasını ekleme (append) modunda açıyoruz
+    logFile.open("system.log", std::ios::app);
+    if (!logFile.is_open()) {
+      std::cerr << RED << "[CRITICAL] system.log dosyası oluşturulamadı!"
+                << RESET << std::endl;
+    }
+  }
+
+  // Zaman damgası üretme fonksiyonu
+  std::string getTimestamp() const {
+    auto now = std::chrono::system_clock::now();
+    std::time_t now_time = std::chrono::system_clock::to_time_t(now);
+    std::tm *time_info = std::localtime(&now_time);
+    char buffer[20];
+    if (time_info) {
+      std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", time_info);
+    } else {
+      buffer[0] = '\0';
+    }
+    return std::string(buffer);
+  }
+
+public:
+  // Singleton instance erişimi (Thread-safe C++11 garantisi)
+  static Logger &getInstance() {
+    static Logger instance;
+    return instance;
+  }
+
+  // Kopyalama ve atamayı engelle
+  Logger(const Logger &) = delete;
+  Logger &operator=(const Logger &) = delete;
+
+  ~Logger() {
+    if (logFile.is_open()) {
+      logFile.close();
+    }
+  }
+
+  // Genel loglama fonksiyonu
+  void log(const std::string &level, const std::string &message) {
+    std::string ts = getTimestamp();
+    std::string formattedConsole = "";
+    std::string formattedFile = "[" + ts + "] [" + level + "] " + message;
+
+    if (level == "INFO") {
+      formattedConsole = GREEN + std::string("[INFO] ") + RESET + message;
+    } else if (level == "WARNING") {
+      formattedConsole = YELLOW + std::string("[WARNING] ") + RESET + message;
+    } else if (level == "ERROR") {
+      formattedConsole = RED + std::string("[ERROR] ") + RESET + message;
+    } else {
+      formattedConsole = "[" + level + "] " + message;
+    }
+
+    // Konsola yazdır
+    std::cout << formattedConsole << std::endl;
+
+    // Dosyaya yazdır
+    if (logFile.is_open()) {
+      logFile << formattedFile << std::endl;
+      logFile.flush(); // Anlık yazılmasını garanti et
+    }
+  }
+
+  void info(const std::string &message) { log("INFO", message); }
+  void warn(const std::string &message) { log("WARNING", message); }
+  void error(const std::string &message) { log("ERROR", message); }
+};
+
+// ==========================================
+// HATA KONTROLÜ (EXCEPTION HANDLING)
+// ==========================================
+class DroneException : public std::exception {
+protected:
+  std::string message;
+
+public:
+  explicit DroneException(std::string msg) : message(std::move(msg)) {}
+  const char *what() const noexcept override { return message.c_str(); }
+};
+
+class BatteryLowException : public DroneException {
+public:
+  explicit BatteryLowException(const std::string &msg) : DroneException(msg) {}
+};
+
+class InvalidDroneIdException : public DroneException {
+public:
+  explicit InvalidDroneIdException(const std::string &msg)
+      : DroneException(msg) {}
+};
+
+class FileException : public DroneException {
+public:
+  explicit FileException(const std::string &msg) : DroneException(msg) {}
+};
+
+class InvalidInputException : public DroneException {
+public:
+  explicit InvalidInputException(const std::string &msg)
+      : DroneException(msg) {}
+};
+
+// ==========================================
+// INTERFACE (TASK EXECUTOR)
+// ==========================================
+class TaskExecutor {
+public:
+  virtual ~TaskExecutor() = default;
+  virtual void executeTask(const std::string &taskName) = 0;
+};
+
+// ==========================================
+// ENCAPSULATION & BASE CLASS (DRONE)
+// ==========================================
+class Drone : public TaskExecutor {
+protected:
+  int id;
+  std::string model;
+  double speed;    // m/s cinsinden anlık hız
+  double altitude; // metre cinsinden anlık irtifa
+  double x, y;     // 2D koordinatlar
+  double battery;  // 0 - 100 arası batarya seviyesi
+  DroneStatus status;
+  std::string currentTask;
+
+  // Görev hedef parametreleri
+  double targetX, targetY;
+  double targetSpeed, targetAltitude;
+
+public:
+  Drone(int droneId, std::string droneModel)
+      : id(droneId), model(std::move(droneModel)), speed(0.0), altitude(0.0),
+        x(0.0), y(0.0), battery(100.0), status(DroneStatus::Idle),
+        currentTask("Yok"), targetX(0.0), targetY(0.0), targetSpeed(0.0),
+        targetAltitude(0.0) {}
+
+  virtual ~Drone() = default;
+
+  // Saf sanal fonksiyonlar (Polymorphism)
+  virtual void uCusYap(double tx, double ty, double s, double alt) = 0;
+  virtual void telemetriRaporla() const = 0;
+  virtual std::string getDroneType() const = 0;
+
+  // Arayüz metodunun ezilmesi (Overriding)
+  void executeTask(const std::string &taskName) override {
+    if (battery < 20.0) {
+      status = DroneStatus::LowBattery;
+      throw BatteryLowException("Drone ID " + std::to_string(id) +
+                                " yetersiz batarya seviyesine sahip (" +
+                                std::to_string(static_cast<int>(battery)) +
+                                "%). Gorev atanamaz!");
+    }
+    currentTask = taskName;
+    status = DroneStatus::OnMission;
+    Logger::getInstance().info("Drone ID " + std::to_string(id) + " '" +
+                               taskName + "' gorevine basladi.");
+  }
+
+  // Şarj Etme Fonksiyonu
+  void charge() {
+    battery = 100.0;
+    if (status == DroneStatus::LowBattery) {
+      status = DroneStatus::Idle;
+    }
+    Logger::getInstance().info("Drone ID " + std::to_string(id) +
+                               " bataryasi tamamen sarj edildi (%100).");
+  }
+
+  // Batarya seviyesini güncelleme fonksiyonu
+  void updateBattery(double drainAmount) {
+    battery -= drainAmount;
+    if (battery < 0.0)
+      battery = 0.0;
+
+    if (battery < 20.0 && status != DroneStatus::LowBattery) {
+      status = DroneStatus::LowBattery;
+      Logger::getInstance().warn(
+          "Drone ID " + std::to_string(id) +
+          " bataryasi kritik seviyenin altina dustu! (%20 altinda)");
+    }
+  }
+
+  // Getters
+  int getId() const { return id; }
+  std::string getModel() const { return model; }
+  double getSpeed() const { return speed; }
+  double getAltitude() const { return altitude; }
+  double getX() const { return x; }
+  double getY() const { return y; }
+  double getBattery() const { return battery; }
+  DroneStatus getStatus() const { return status; }
+  std::string getStatusString() const { return statusToString(status); }
+  std::string getCurrentTask() const { return currentTask; }
+  double getTargetX() const { return targetX; }
+  double getTargetY() const { return targetY; }
+  double getTargetSpeed() const { return targetSpeed; }
+  double getTargetAltitude() const { return targetAltitude; }
+
+  // Setters
+  void setSpeed(double s) { speed = s; }
+  void setAltitude(double alt) { altitude = alt; }
+  void setCoordinates(double cx, double cy) {
+    x = cx;
+    y = cy;
+  }
+  void setStatus(DroneStatus s) { status = s; }
+  void setCurrentTask(const std::string &task) { currentTask = task; }
+  void setTargets(double tx, double ty, double ts, double ta) {
+    targetX = tx;
+    targetY = ty;
+    targetSpeed = ts;
+    targetAltitude = ta;
+  }
+  void setBattery(double bat) {
+    battery = std::max(0.0, std::min(100.0, bat));
+    if (battery < 20.0) {
+      status = DroneStatus::LowBattery;
+    }
+  }
+};
+
+// ==========================================
+// DERIVED CLASS (KEŞİF DRONU - RECONNAISSANCE DRONE)
+// ==========================================
+class ReconnaissanceDrone : public Drone {
+private:
+  std::string cameraResolution;
+  bool hasNightVision;
+
+public:
+  ReconnaissanceDrone(int droneId, std::string droneModel,
+                      std::string resolution, bool nightVision)
+      : Drone(droneId, std::move(droneModel)),
+        cameraResolution(std::move(resolution)), hasNightVision(nightVision) {}
+
+  // Polymorphic uCusYap Override
+  void uCusYap(double tx, double ty, double s, double alt) override {
+    setTargets(tx, ty, s, alt);
+
+    // Hedefe olan mesafeyi hesaplayalım
+    double dx = tx - x;
+    double dy = ty - y;
+    double distance = std::sqrt(dx * dx + dy * dy);
+
+    if (distance < 0.1) {
+      // Hedefe ulaşıldı
+      speed = 0.0;
+      altitude = 0.0;
+      status = DroneStatus::Idle;
+      currentTask = "Yok";
+      Logger::getInstance().info(
+          "Kesif Dronu (ID: " + std::to_string(id) +
+          ") gorev koordinatina ulasti ve gorevi tamamladi.");
+      return;
+    }
+
+    // Adım büyüklüğü (Simülasyon hızı)
+    double step =
+        s / 5.0; // s: m/s cinsinden. Simülasyonda 1 adımda kat edilen mesafe.
+    if (step > distance)
+      step = distance;
+
+    double ratio = step / distance;
+    x += dx * ratio;
+    y += dy * ratio;
+    speed = s;
+    altitude = alt;
+
+    // Keşif dronu için batarya tüketim formülü:
+    // Her adımda baz tüketim + gece görüşü aktifse ekstra tüketim
+    double baseDrain = 3.0 + (alt * 0.05) + (s * 0.1);
+    if (hasNightVision) {
+      baseDrain += 1.5; // Gece görüş sensörleri enerji tüketir
+    }
+
+    updateBattery(baseDrain);
+
+    Logger::getInstance().info(
+        "Kesif Dronu (ID: " + std::to_string(id) +
+        ") hedefe ucuyor. Koordinat: (" + std::to_string(x) + ", " +
+        std::to_string(y) + ") | Hız: " + std::to_string(speed) +
+        " m/s | Irtifa: " + std::to_string(altitude) + "m | Batarya: %" +
+        std::to_string(static_cast<int>(battery)));
+  }
+
+  // Polymorphic telemetriRaporla Override
+  void telemetriRaporla() const override {
+    std::cout << CYAN << BOLD << "--- KESIS DRONU TELEMETRI VE BILGI RAPORU ---"
+              << RESET << std::endl;
+    std::cout << "ID             : " << id << std::endl;
+    std::cout << "Model          : " << model << std::endl;
+    std::cout << "Tur            : Kesif Dronu" << std::endl;
+    std::cout << "Koordinat      : (" << std::fixed << std::setprecision(2) << x
+              << ", " << y << ")" << std::endl;
+    std::cout << "Hiz / Irtifa   : " << speed << " m/s / " << altitude << " m"
+              << std::endl;
+    std::cout << "Batarya        : %" << static_cast<int>(battery)
+              << (battery < 20.0 ? RED " [KRITIK]" RESET : "") << std::endl;
+    std::cout << "Durum          : " << getStatusString() << std::endl;
+    std::cout << "Mevcut Gorev   : " << currentTask << std::endl;
+    std::cout << "Kamera Cozun.  : " << cameraResolution << std::endl;
+    std::cout << "Gece Gorusu    : "
+              << (hasNightVision ? "Mevcut" : "Mevcut Degil") << std::endl;
+    std::cout << "--------------------------------------------" << RESET
+              << std::endl;
+  }
+
+  std::string getDroneType() const override { return "RECON"; }
+  std::string getCameraResolution() const { return cameraResolution; }
+  bool getHasNightVision() const { return hasNightVision; }
+};
+
+// ==========================================
+// DERIVED CLASS (KARGO DRONU - CARGO DRONE)
+// ==========================================
+class CargoDrone : public Drone {
+private:
+  double cargoCapacity;      // kg cinsinden
+  double currentCargoWeight; // kg cinsinden yük
+
+public:
+  CargoDrone(int droneId, std::string droneModel, double capacity,
+             double weight = 0.0)
+      : Drone(droneId, std::move(droneModel)), cargoCapacity(capacity),
+        currentCargoWeight(weight) {}
+
+  // Yük yükleme fonksiyonu
+  void loadCargo(double weight) {
+    if (weight < 0.0) {
+      throw InvalidInputException("Yuk miktari negatif olamaz!");
+    }
+    if (currentCargoWeight + weight > cargoCapacity) {
+      throw InvalidInputException(
+          "Kargo kapasitesi asildi! Kapasite: " +
+          std::to_string(cargoCapacity) + " kg, Yuklenmek istenen: " +
+          std::to_string(currentCargoWeight + weight) + " kg");
+    }
+    currentCargoWeight += weight;
+    Logger::getInstance().info("Kargo Dronu (ID: " + std::to_string(id) +
+                               ") drona " + std::to_string(weight) +
+                               " kg yuk yuklendi.");
+  }
+
+  // Yükü boşaltma fonksiyonu
+  void unloadCargo() {
+    if (currentCargoWeight > 0.0) {
+      Logger::getInstance().info("Kargo Dronu (ID: " + std::to_string(id) +
+                                 ") " + std::to_string(currentCargoWeight) +
+                                 " kg yuk bosaltildi.");
+      currentCargoWeight = 0.0;
+    }
+  }
+
+  // Polymorphic uCusYap Override
+  void uCusYap(double tx, double ty, double s, double alt) override {
+    setTargets(tx, ty, s, alt);
+
+    double dx = tx - x;
+    double dy = ty - y;
+    double distance = std::sqrt(dx * dx + dy * dy);
+
+    if (distance < 0.1) {
+      speed = 0.0;
+      altitude = 0.0;
+      status = DroneStatus::Idle;
+      currentTask = "Yok";
+      Logger::getInstance().info(
+          "Kargo Dronu (ID: " + std::to_string(id) +
+          ") teslimat noktasina ulasti ve gorevi tamamladi.");
+      unloadCargo(); // Yük otomatik teslim edilir.
+      return;
+    }
+
+    double step = s / 5.0;
+    if (step > distance)
+      step = distance;
+
+    double ratio = step / distance;
+    x += dx * ratio;
+    y += dy * ratio;
+    speed = s;
+    altitude = alt;
+
+    // Kargo dronu batarya tüketim formülü:
+    // Taşınan kargo ağırlığına göre batarya sarfiyatı artar
+    double weightFactor = 1.0 + (currentCargoWeight / cargoCapacity);
+    double baseDrain = (5.0 + (alt * 0.08) + (s * 0.15)) * weightFactor;
+
+    updateBattery(baseDrain);
+
+    Logger::getInstance().info(
+        "Kargo Dronu (ID: " + std::to_string(id) +
+        ") hedefe ucuyor. Koordinat: (" + std::to_string(x) + ", " +
+        std::to_string(y) + ") | Yuk: " + std::to_string(currentCargoWeight) +
+        " kg | Hiz: " + std::to_string(speed) +
+        " m/s | Irtifa: " + std::to_string(altitude) + "m | Batarya: %" +
+        std::to_string(static_cast<int>(battery)));
+  }
+
+  // Polymorphic telemetriRaporla Override
+  void telemetriRaporla() const override {
+    std::cout << MAGENTA << BOLD
+              << "--- KARGO DRONU TELEMETRI VE BILGI RAPORU ---" << RESET
+              << std::endl;
+    std::cout << "ID             : " << id << std::endl;
+    std::cout << "Model          : " << model << std::endl;
+    std::cout << "Tur            : Kargo Dronu" << std::endl;
+    std::cout << "Koordinat      : (" << std::fixed << std::setprecision(2) << x
+              << ", " << y << ")" << std::endl;
+    std::cout << "Hiz / Irtifa   : " << speed << " m/s / " << altitude << " m"
+              << std::endl;
+    std::cout << "Batarya        : %" << static_cast<int>(battery)
+              << (battery < 20.0 ? RED " [KRITIK]" RESET : "") << std::endl;
+    std::cout << "Durum          : " << getStatusString() << std::endl;
+    std::cout << "Mevcut Gorev   : " << currentTask << std::endl;
+    std::cout << "Kapasite       : " << cargoCapacity << " kg" << std::endl;
+    std::cout << "Mevcut Yuk     : " << currentCargoWeight << " kg"
+              << std::endl;
+    std::cout << "--------------------------------------------" << RESET
+              << std::endl;
+  }
+
+  std::string getDroneType() const override { return "CARGO"; }
+  double getCargoCapacity() const { return cargoCapacity; }
+  double getCurrentCargoWeight() const { return currentCargoWeight; }
+};
+
+// ==========================================
+// FILO YÖNETİCİSİ (FLEET MANAGER)
+// ==========================================
+class FleetManager {
+private:
+  std::vector<Drone *> drones;
+
+public:
+  FleetManager() = default;
+
+  // Yıkıcı metot: Bellek sızıntılarını önlemek için pointer temizliği
+  ~FleetManager() {
+    for (Drone *drone : drones) {
+      delete drone;
+    }
+    drones.clear();
+  }
+
+  // Drone Ekleme
+  void addDrone(Drone *drone) {
+    if (drone == nullptr)
+      return;
+    // ID çakışması kontrolü
+    for (const auto &d : drones) {
+      if (d->getId() == drone->getId()) {
+        delete drone; // Bellek sızıntısını önlemek için gelen nesneyi temizle
+        throw InvalidInputException("Hata: " + std::to_string(drone->getId()) +
+                                    " ID'li drone zaten kayitli!");
+      }
+    }
+    drones.push_back(drone);
+    Logger::getInstance().info(
+        "Yeni Drone eklendi. ID: " + std::to_string(drone->getId()) +
+        ", Model: " + drone->getModel() + ", Tip: " + drone->getDroneType());
+  }
+
+  // ID ile Drone Arama
+  Drone *findDrone(int id) {
+    for (auto &drone : drones) {
+      if (drone->getId() == id) {
+        return drone;
+      }
+    }
+    throw InvalidDroneIdException("Hata: ID'si " + std::to_string(id) +
+                                  " olan drone filoda bulunamadi!");
+  }
+
+  // Filoyu Listeleme
+  void listFleet() {
+    if (drones.empty()) {
+      std::cout << YELLOW << "Filoda kayitli drone bulunmamaktadir." << RESET
+                << std::endl;
+      return;
+    }
+
+    std::cout << BOLD
+              << "\n================= DRONE FILOSU LISTESI =================\n"
+              << RESET;
+    for (size_t i = 0; i < drones.size(); ++i) {
+      std::cout << "[" << i + 1 << "] ";
+      drones[i]->telemetriRaporla();
+      std::cout << std::endl;
+    }
+    std::cout << BOLD
+              << "=======================================================\n"
+              << RESET;
+  }
+
+  // Görev Atama
+  void assignTask(int id, const std::string &taskName, double tx, double ty,
+                  double ts, double ta) {
+    Drone *drone = findDrone(id); // Bulamazsa Exception fırlatır.
+
+    // Batarya kontrolü ve görev ataması
+    drone->executeTask(taskName);
+
+    // Hedefleri ayarla
+    drone->setTargets(tx, ty, ts, ta);
+  }
+
+  // Simülasyon Adımı / Zamanı İlerletme (İç içe döngü ve polimorfizm)
+  void simulateStep() {
+    bool activeMission = false;
+    Logger::getInstance().info(
+        "Simulasyon adimi baslatiliyor, zaman ilerletiliyor...");
+
+    // Tüm dronları kontrol edip uçuş simülasyonu yapıyoruz
+    for (auto &drone : drones) {
+      if (drone->getStatus() == DroneStatus::OnMission) {
+        activeMission = true;
+
+        // Batarya 0 ise veya kritik durumdaysa kontrol
+        if (drone->getBattery() <= 0.0) {
+          Logger::getInstance().error(
+              "Drone ID " + std::to_string(drone->getId()) +
+              " bataryası tamamen tukendi! Acil inis yapmak zorunda kaldi.");
+          drone->setStatus(DroneStatus::LowBattery);
+          drone->setSpeed(0.0);
+          drone->setAltitude(0.0);
+          drone->setCurrentTask("Kaza/Zorunlu Inis");
+          continue;
+        }
+
+        // Uçuş simülasyonunu çalıştır (Polimorfik fonksiyon çağrısı)
+        drone->uCusYap(drone->getTargetX(), drone->getTargetY(),
+                       drone->getTargetSpeed(), drone->getTargetAltitude());
+      }
+    }
+
+    if (!activeMission) {
+      Logger::getInstance().warn("Gorevde olan hicbir drone bulunmuyor. Zaman "
+                                 "ilerletildi ancak konumlar degismedi.");
+    }
+  }
+
+  // Tüm Dronları Şarj Etme
+  void chargeAll() {
+    if (drones.empty()) {
+      std::cout << YELLOW << "Sarj edilecek drone yok." << RESET << std::endl;
+      return;
+    }
+    for (auto &drone : drones) {
+      drone->charge();
+    }
+  }
+
+  // Genel Görev Raporunu rapor.txt Dosyasına Yazma
+  void saveReport(const std::string &filename) {
+    std::ofstream reportFile(filename);
+    if (!reportFile.is_open()) {
+      throw FileException("Rapor dosyası (" + filename +
+                          ") kayit amaciyla acilamadi!");
+    }
+
+    reportFile << "=======================================================\n";
+    reportFile << "              DRONE FILO YONETIM RAPORU                \n";
+    reportFile << "=======================================================\n";
+    reportFile << "Toplam Drone Sayisi: " << drones.size() << "\n\n";
+
+    int activeCount = 0;
+    int idleCount = 0;
+    int lowBatCount = 0;
+
+    for (const auto &drone : drones) {
+      reportFile << "ID: " << drone->getId()
+                 << " | Model: " << drone->getModel()
+                 << " | Tip: " << drone->getDroneType() << "\n";
+      reportFile << "  Son Durum   : " << drone->getStatusString() << "\n";
+      reportFile << "  Son Konum   : (" << drone->getX() << ", "
+                 << drone->getY() << ")\n";
+      reportFile << "  Batarya     : %" << static_cast<int>(drone->getBattery())
+                 << "\n";
+      reportFile << "  Aktif Gorev : " << drone->getCurrentTask() << "\n";
+      reportFile << "-------------------------------------------------------\n";
+
+      if (drone->getStatus() == DroneStatus::OnMission)
+        activeCount++;
+      else if (drone->getStatus() == DroneStatus::Idle)
+        idleCount++;
+      else if (drone->getStatus() == DroneStatus::LowBattery)
+        lowBatCount++;
+    }
+
+    reportFile << "\nOzet Istatistikler:\n";
+    reportFile << "  Gorevde Olanlar   : " << activeCount << "\n";
+    reportFile << "  Bosta Olanlar     : " << idleCount << "\n";
+    reportFile << "  Dusuk Bataryalilar: " << lowBatCount << "\n";
+    reportFile << "=======================================================\n";
+
+    reportFile.close();
+    Logger::getInstance().info("Genel rapor basariyla kaydedildi: " + filename);
+  }
+
+  // Filo Durumunu filo_durumu.txt Dosyasına Kaydetme
+  void saveFleetState(const std::string &filename) {
+    std::ofstream file(filename);
+    if (!file.is_open()) {
+      throw FileException("Durum kayit dosyası (" + filename + ") acilamadi!");
+    }
+
+    for (const auto &drone : drones) {
+      if (drone->getDroneType() == "RECON") {
+        auto *rd = dynamic_cast<ReconnaissanceDrone *>(drone);
+        if (rd) {
+          file << "RECON," << rd->getId() << "," << rd->getModel() << ","
+               << rd->getBattery() << "," << rd->getX() << "," << rd->getY()
+               << "," << rd->getSpeed() << "," << rd->getAltitude() << ","
+               << static_cast<int>(rd->getStatus()) << ","
+               << rd->getCurrentTask() << "," << rd->getTargetX() << ","
+               << rd->getTargetY() << "," << rd->getTargetSpeed() << ","
+               << rd->getTargetAltitude() << "," << rd->getCameraResolution()
+               << "," << (rd->getHasNightVision() ? "1" : "0") << "\n";
+        }
+      } else if (drone->getDroneType() == "CARGO") {
+        auto *cd = dynamic_cast<CargoDrone *>(drone);
+        if (cd) {
+          file << "CARGO," << cd->getId() << "," << cd->getModel() << ","
+               << cd->getBattery() << "," << cd->getX() << "," << cd->getY()
+               << "," << cd->getSpeed() << "," << cd->getAltitude() << ","
+               << static_cast<int>(cd->getStatus()) << ","
+               << cd->getCurrentTask() << "," << cd->getTargetX() << ","
+               << cd->getTargetY() << "," << cd->getTargetSpeed() << ","
+               << cd->getTargetAltitude() << "," << cd->getCargoCapacity()
+               << "," << cd->getCurrentCargoWeight() << "\n";
+        }
+      }
+    }
+
+    file.close();
+    Logger::getInstance().info("Filo durumu basariyla kaydedildi: " + filename);
+  }
+
+  // Filo Durumunu filo_durumu.txt Dosyasından Okuma
+  void loadFleetState(const std::string &filename) {
+    std::ifstream file(filename);
+    if (!file.is_open()) {
+      // Dosya yoksa veya ilk calismaysa normal kabul edilir, sadece loglanir
+      Logger::getInstance().warn("Eski filo veri dosyası bulunamadi (" +
+                                 filename + "). Temiz filo ile baslatiliyor.");
+      return;
+    }
+
+    std::string line;
+    int loadedCount = 0;
+
+    while (std::getline(file, line)) {
+      if (line.empty())
+        continue;
+      std::stringstream ss(line);
+      std::string type;
+      std::getline(ss, type, ',');
+
+      try {
+        if (type == "RECON") {
+          std::string idStr, modelVal, batStr, xStr, yStr, speedStr, altStr,
+              statStr, taskVal, txStr, tyStr, tsStr, taStr, resVal, nvStr;
+
+          std::getline(ss, idStr, ',');
+          std::getline(ss, modelVal, ',');
+          std::getline(ss, batStr, ',');
+          std::getline(ss, xStr, ',');
+          std::getline(ss, yStr, ',');
+          std::getline(ss, speedStr, ',');
+          std::getline(ss, altStr, ',');
+          std::getline(ss, statStr, ',');
+          std::getline(ss, taskVal, ',');
+          std::getline(ss, txStr, ',');
+          std::getline(ss, tyStr, ',');
+          std::getline(ss, tsStr, ',');
+          std::getline(ss, taStr, ',');
+          std::getline(ss, resVal, ',');
+          std::getline(ss, nvStr, ',');
+
+          int id = std::stoi(idStr);
+          double bat = std::stod(batStr);
+          double x = std::stod(xStr);
+          double y = std::stod(yStr);
+          double speed = std::stod(speedStr);
+          double alt = std::stod(altStr);
+          int statInt = std::stoi(statStr);
+          double tx = std::stod(txStr);
+          double ty = std::stod(tyStr);
+          double ts = std::stod(tsStr);
+          double ta = std::stod(taStr);
+          bool nv = (nvStr == "1");
+
+          auto *rd = new ReconnaissanceDrone(id, modelVal, resVal, nv);
+          rd->setBattery(bat);
+          rd->setCoordinates(x, y);
+          rd->setSpeed(speed);
+          rd->setAltitude(alt);
+          rd->setStatus(static_cast<DroneStatus>(statInt));
+          rd->setCurrentTask(taskVal);
+          rd->setTargets(tx, ty, ts, ta);
+
+          drones.push_back(rd);
+          loadedCount++;
+
+        } else if (type == "CARGO") {
+          std::string idStr, modelVal, batStr, xStr, yStr, speedStr, altStr,
+              statStr, taskVal, txStr, tyStr, tsStr, taStr, capStr, wStr;
+
+          std::getline(ss, idStr, ',');
+          std::getline(ss, modelVal, ',');
+          std::getline(ss, batStr, ',');
+          std::getline(ss, xStr, ',');
+          std::getline(ss, yStr, ',');
+          std::getline(ss, speedStr, ',');
+          std::getline(ss, altStr, ',');
+          std::getline(ss, statStr, ',');
+          std::getline(ss, taskVal, ',');
+          std::getline(ss, txStr, ',');
+          std::getline(ss, tyStr, ',');
+          std::getline(ss, tsStr, ',');
+          std::getline(ss, taStr, ',');
+          std::getline(ss, capStr, ',');
+          std::getline(ss, wStr, ',');
+
+          int id = std::stoi(idStr);
+          double bat = std::stod(batStr);
+          double x = std::stod(xStr);
+          double y = std::stod(yStr);
+          double speed = std::stod(speedStr);
+          double alt = std::stod(altStr);
+          int statInt = std::stoi(statStr);
+          double tx = std::stod(txStr);
+          double ty = std::stod(tyStr);
+          double ts = std::stod(tsStr);
+          double ta = std::stod(taStr);
+          double cap = std::stod(capStr);
+          double weight = std::stod(wStr);
+
+          auto *cd = new CargoDrone(id, modelVal, cap, weight);
+          cd->setBattery(bat);
+          cd->setCoordinates(x, y);
+          cd->setSpeed(speed);
+          cd->setAltitude(alt);
+          cd->setStatus(static_cast<DroneStatus>(statInt));
+          cd->setCurrentTask(taskVal);
+          cd->setTargets(tx, ty, ts, ta);
+
+          drones.push_back(cd);
+          loadedCount++;
+        }
+      } catch (const std::exception &e) {
+        Logger::getInstance().error(
+            "Satir okunurken hata olustu. Satir atlaniyor. Hata: " +
+            std::string(e.what()));
+      }
+    }
+
+    file.close();
+    Logger::getInstance().info(
+        "Eski filo basariyla yuklendi. Toplam yuklenen: " +
+        std::to_string(loadedCount) + " drone.");
+  }
+
+  const std::vector<Drone *> &getDrones() const { return drones; }
+};
+
+// ==========================================
+// VERİ DOĞRULAMA (INPUT VALIDATION)
+// ==========================================
+void clearInputBuffer() {
+  std::cin.clear();
+  std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+}
+
+int getValidInt(const std::string &prompt,
+                int minVal = std::numeric_limits<int>::min(),
+                int maxVal = std::numeric_limits<int>::max()) {
+  int val;
+  while (true) {
+    std::cout << prompt;
+    if (std::cin >> val) {
+      if (val >= minVal && val <= maxVal) {
+        clearInputBuffer();
+        return val;
+      } else {
+        std::cout << RED << "Hata: Lutfen " << minVal << " ile " << maxVal
+                  << " arasinda bir tam sayi girin." << RESET << std::endl;
+      }
+    } else {
+      std::cout << RED << "Gecersiz giris! Sayisal bir deger girmelisiniz."
+                << RESET << std::endl;
+      clearInputBuffer();
+    }
+  }
+}
+
+double getValidDouble(const std::string &prompt, double minVal = 0.0,
+                      double maxVal = std::numeric_limits<double>::max()) {
+  double val;
+  while (true) {
+    std::cout << prompt;
+    if (std::cin >> val) {
+      if (val >= minVal && val <= maxVal) {
+        clearInputBuffer();
+        return val;
+      } else {
+        std::cout << RED << "Hata: Lutfen en az " << minVal << " ve en cok "
+                  << maxVal << " degerini girin." << RESET << std::endl;
+      }
+    } else {
+      std::cout << RED << "Gecersiz giris! Ondalik veya tam sayi degeri girin."
+                << RESET << std::endl;
+      clearInputBuffer();
+    }
+  }
+}
+
+std::string getValidString(const std::string &prompt) {
+  std::string val;
+  while (true) {
+    std::cout << prompt;
+    std::getline(std::cin, val);
+    // Boşlukları temizleme ve boş string kontrolü
+    val.erase(val.begin(),
+              std::find_if(val.begin(), val.end(),
+                           [](unsigned char ch) { return !std::isspace(ch); }));
+    val.erase(std::find_if(val.rbegin(), val.rend(),
+                           [](unsigned char ch) { return !std::isspace(ch); })
+                  .base(),
+              val.end());
+
+    if (!val.empty()) {
+      return val;
+    }
+    std::cout << RED << "Hata: Bu alan bos birakilamaz!" << RESET << std::endl;
+  }
+}
+
+bool getValidBool(const std::string &prompt) {
+  while (true) {
+    std::string val = getValidString(prompt + " (E/H veya e/h): ");
+    if (val == "E" || val == "e" || val == "Evet" || val == "evet")
+      return true;
+    if (val == "H" || val == "h" || val == "Hayir" || val == "hayir")
+      return false;
+    std::cout << RED << "Gecersiz giris! Lutfen E (Evet) veya H (Hayir) girin."
+              << RESET << std::endl;
+  }
+}
+
+// ==========================================
+// ANA PROGRAM DÖNGÜSÜ (CLI MENU)
+// ==========================================
+int main() {
+  // Windows terminali için UTF-8 kodlama ayarları (Türkçe karakterlerin düzgün
+  // görünmesi için)
+#ifdef _WIN32
+  SetConsoleOutputCP(65001);
+  SetConsoleCP(65001);
+#endif
+
+  Logger::getInstance().info("Drone Filo Yonetim Sistemi baslatiliyor...");
+
+  FleetManager fleet;
+
+  // Program açılırken eski filo durumunu oku
+  try {
+    fleet.loadFleetState("filo_durumu.txt");
+  } catch (const std::exception &e) {
+    Logger::getInstance().error("Eski veri yuklenirken beklenmedik hata: " +
+                                std::string(e.what()));
+  }
+
+  bool running = true;
+
+  while (running) {
+    std::cout << std::endl;
+    std::cout << BOLD << BLUE
+              << "=======================================================\n"
+              << RESET;
+    std::cout << BOLD << BLUE
+              << "            DRONE FILO YONETIM SISTEMI MENU            \n"
+              << RESET;
+    std::cout << BOLD << BLUE
+              << "=======================================================\n"
+              << RESET;
+    std::cout << "  1. Filodaki Dronlari Listele (Telemetri ve Batarya)\n";
+    std::cout << "  2. Yeni Drone Ekle (Kesif veya Kargo Dronu)\n";
+    std::cout << "  3. Drona Gorev Ata (ID ile Secim & Batarya Kontrolu)\n";
+    std::cout << "  4. Simulasyonu Baslat / Zamani Ilerlet (Ucus Simule Et)\n";
+    std::cout << "  5. Tum Dronlari Sarj Et\n";
+    std::cout << "  6. Rapor Kaydet ve Sistemden Cikis Yap\n";
+    std::cout << BOLD << BLUE
+              << "=======================================================\n"
+              << RESET;
+
+    int choice = getValidInt("Seciminiz (1-6): ", 1, 6);
+
+    switch (choice) {
+    case 1: {
+      // 1. Filodaki Droneları Listele
+      fleet.listFleet();
+      break;
+    }
+    case 2: {
+      // 2. Yeni Drone Ekle
+      std::cout << BOLD << "\nYeni Drone Ekleme Paneli" << RESET << std::endl;
+      std::cout << "1. Kesif Dronu (Reconnaissance Drone)\n";
+      std::cout << "2. Kargo Dronu (Cargo Drone)\n";
+      int typeChoice = getValidInt("Drone Tipi Secimi (1-2): ", 1, 2);
+
+      try {
+        int id = getValidInt("Drone ID girin (Benzersiz Tam Sayi): ", 1);
+        std::string model = getValidString("Drone Model adini girin: ");
+
+        if (typeChoice == 1) {
+          // Keşif Dronu Özellikleri
+          std::string res =
+              getValidString("Kamera Cozunurlugu girin (Orn: 4K, 1080p): ");
+          bool nv = getValidBool("Gece Gorusu var mi?");
+
+          auto *rd = new ReconnaissanceDrone(id, model, res, nv);
+          fleet.addDrone(rd);
+        } else {
+          // Kargo Dronu Özellikleri
+          double cap = getValidDouble("Kargo Kapasitesini girin (kg): ", 0.1);
+          double weight = getValidDouble(
+              "Mevcut Kargo Ağırlığını girin (kg, baslangicta 0 olabilir): ",
+              0.0, cap);
+
+          auto *cd = new CargoDrone(id, model, cap, weight);
+          fleet.addDrone(cd);
+        }
+      } catch (const DroneException &e) {
+        Logger::getInstance().error(e.what());
+      } catch (const std::exception &e) {
+        Logger::getInstance().error("Beklenmedik bir veri giris hatasi: " +
+                                    std::string(e.what()));
+      }
+      break;
+    }
+    case 3: {
+      // 3. Drona Görev Ata
+      if (fleet.getDrones().empty()) {
+        std::cout
+            << YELLOW
+            << "Hata: Gorev atanacak drone yok. Once yeni bir drone ekleyin."
+            << RESET << std::endl;
+        break;
+      }
+
+      std::cout << BOLD << "\nGorev Atama Paneli" << RESET << std::endl;
+      int id = getValidInt("Gorev atanacak Drone ID'sini girin: ", 1);
+
+      try {
+        // Drone var mı kontrol edelim
+        Drone *drone = fleet.findDrone(id);
+
+        // Görev detayları
+        std::string taskName = getValidString(
+            "Gorev Adini girin (Orn: Sınır Devriyesi, Paket Teslimati): ");
+        double tx =
+            getValidDouble("Hedef X Koordinatini girin: ", -10000.0, 10000.0);
+        double ty =
+            getValidDouble("Hedef Y Koordinatini girin: ", -10000.0, 10000.0);
+        double ts = getValidDouble("Ucus Hizi girin (m/s): ", 1.0, 150.0);
+        double ta =
+            getValidDouble("Ucus Irtifasi girin (metre): ", 1.0, 5000.0);
+
+        // Eğer kargo dronu ise ve ek kargo yuklenmek isteniyorsa
+        if (drone->getDroneType() == "CARGO") {
+          auto *cd = dynamic_cast<CargoDrone *>(drone);
+          if (cd && cd->getCurrentCargoWeight() == 0) {
+            bool load = getValidBool("Drona kargo yuklemek ister misiniz?");
+            if (load) {
+              double w = getValidDouble("Yuklenecek kargo agirligi (kg): ", 0.1,
+                                        cd->getCargoCapacity());
+              cd->loadCargo(w);
+            }
+          }
+        }
+
+        // Görev ata (try-catch mekanizması burada tetiklenir)
+        fleet.assignTask(id, taskName, tx, ty, ts, ta);
+
+      } catch (const DroneException &e) {
+        // Batarya yetersizse veya ID gecersizse yakalanır ve loglanır
+        Logger::getInstance().error("Gorev atanamadi! Hata Nedeni: " +
+                                    std::string(e.what()));
+      } catch (const std::exception &e) {
+        Logger::getInstance().error(
+            "Gorev atama sırasında beklenmedik sistem hatasi: " +
+            std::string(e.what()));
+      }
+      break;
+    }
+    case 4: {
+      // 4. Simülasyonu Başlat / Zamanı İlerlet
+      int steps = getValidInt(
+          "Kac simulasyon adımı ilerletmek istersiniz (1-50): ", 1, 50);
+      for (int i = 0; i < steps; ++i) {
+        std::cout << CYAN << "\n=== Simulasyon Adimi: " << i + 1 << " / "
+                  << steps << " ===" << RESET << std::endl;
+        fleet.simulateStep();
+      }
+      break;
+    }
+    case 5: {
+      // 5. Dronları Şarj Et
+      fleet.chargeAll();
+      break;
+    }
+    case 6: {
+      // 6. Görev Raporunu ve Logları Kaydedip Çıkış Yap
+      std::cout << std::endl;
+      Logger::getInstance().info("Sistem kapatma islemleri baslatiliyor...");
+
+      try {
+        // Rapor ve filo durumunu kaydet
+        fleet.saveReport("rapor.txt");
+        fleet.saveFleetState("filo_durumu.txt");
+        Logger::getInstance().info("Veriler başarıyla dosyalanip kaydedildi.");
+      } catch (const DroneException &e) {
+        Logger::getInstance().error("Kaydetme sirasinda hata: " +
+                                    std::string(e.what()));
+      }
+
+      Logger::getInstance().info(
+          "Sistem guvenli bir sekilde kapatildi. Iyi ucuslar!");
+      running = false;
+      break;
+    }
+    default:
+      break;
+    }
+  }
+
+  return 0;
+}
